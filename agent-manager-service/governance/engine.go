@@ -67,11 +67,17 @@ func Evaluate(fw Framework, facts AgentFacts) ReadinessReport {
 }
 
 // Transition describes a change in readiness between two runs for the same agent
-// and framework. It is the payload a governance.readiness.changed event carries.
+// and framework. It is the payload a governance.readiness.changed event carries,
+// so it covers an improvement and a regression alike: Regressed marks the drop
+// from a more ready status (the compliant to non-compliant case), and Severity
+// grades where it landed. Flipped names the controls behind the move, which a
+// caller can turn into the event's cause.
 type Transition struct {
-	From    Status
-	To      Status
-	Flipped []string // control ids whose pass or fail changed
+	From      Status
+	To        Status
+	Regressed bool     // true when readiness dropped to a less ready status
+	Severity  Severity // grades the destination status for routing the event
+	Flipped   []string // control ids whose pass or fail changed
 }
 
 // Changed reports whether the status moved between two reports. The reports are
@@ -81,9 +87,11 @@ func Changed(previous, current ReadinessReport) (Transition, bool) {
 		return Transition{}, false
 	}
 	return Transition{
-		From:    previous.Status,
-		To:      current.Status,
-		Flipped: flippedControls(previous, current),
+		From:      previous.Status,
+		To:        current.Status,
+		Regressed: current.Status.rank() < previous.Status.rank(),
+		Severity:  severityOf(current.Status),
+		Flipped:   flippedControls(previous, current),
 	}, true
 }
 

@@ -105,6 +105,56 @@ func TestChanged_DetectsRegressionWithFlippedControl(t *testing.T) {
 	if len(transition.Flipped) != 1 || transition.Flipped[0] != "record-keeping.audit-enabled" {
 		t.Fatalf("flipped = %v, want [record-keeping.audit-enabled]", transition.Flipped)
 	}
+	if !transition.Regressed {
+		t.Fatal("transition.Regressed = false, want true for a drop to not_ready")
+	}
+	if transition.Severity != SeverityCritical {
+		t.Fatalf("transition.Severity = %q, want %q", transition.Severity, SeverityCritical)
+	}
+}
+
+func TestChanged_ImprovementIsNotRegression(t *testing.T) {
+	broken := passingFacts()
+	broken.DisclosesAI = false // required fails, so the agent starts NotReady
+	before := Evaluate(EUAIActStarter(), broken)
+
+	after := Evaluate(EUAIActStarter(), passingFacts())
+
+	transition, ok := Changed(before, after)
+	if !ok {
+		t.Fatal("Changed returned false, want a transition")
+	}
+	if transition.From != NotReady || transition.To != Ready {
+		t.Fatalf("transition = %q -> %q, want not_ready -> ready", transition.From, transition.To)
+	}
+	if transition.Regressed {
+		t.Fatal("transition.Regressed = true, want false for a recovery to ready")
+	}
+	if transition.Severity != SeverityInfo {
+		t.Fatalf("transition.Severity = %q, want %q", transition.Severity, SeverityInfo)
+	}
+}
+
+func TestChanged_SeverityWarningOnDropToGaps(t *testing.T) {
+	before := Evaluate(EUAIActStarter(), passingFacts())
+
+	gapped := passingFacts()
+	gapped.Guardrails = nil // only a recommended control fails
+	after := Evaluate(EUAIActStarter(), gapped)
+
+	transition, ok := Changed(before, after)
+	if !ok {
+		t.Fatal("Changed returned false, want a transition")
+	}
+	if transition.To != Gaps {
+		t.Fatalf("transition.To = %q, want %q", transition.To, Gaps)
+	}
+	if !transition.Regressed {
+		t.Fatal("transition.Regressed = false, want true for a drop from ready to gaps")
+	}
+	if transition.Severity != SeverityWarning {
+		t.Fatalf("transition.Severity = %q, want %q", transition.Severity, SeverityWarning)
+	}
 }
 
 func TestChanged_NoTransitionWhenStatusHolds(t *testing.T) {

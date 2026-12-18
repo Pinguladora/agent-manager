@@ -26,17 +26,75 @@ const (
 	Recommended Requirement = "recommended"
 )
 
-// Status is an agent's readiness for one framework.
+// Status is an agent's readiness for one framework. A required control that
+// fails always outranks a recommended one, so a failing required control is
+// NotReady even when recommended controls still pass.
 type Status string
 
 const (
 	// Ready means every control passed.
 	Ready Status = "ready"
-	// Gaps means only recommended controls failed.
+	// Gaps means every required control passed but a recommended one failed.
 	Gaps Status = "gaps"
 	// NotReady means at least one required control failed.
 	NotReady Status = "not_ready"
 )
+
+// Label is the status in words, for display and for the readiness event.
+func (s Status) Label() string {
+	switch s {
+	case Ready:
+		return "Ready"
+	case Gaps:
+		return "Gaps"
+	case NotReady:
+		return "Not ready"
+	default:
+		return "Unknown"
+	}
+}
+
+// rank orders statuses from least to most ready, so a transition can tell a
+// regression from an improvement. An unknown status ranks below all others.
+func (s Status) rank() int {
+	switch s {
+	case Ready:
+		return 2
+	case Gaps:
+		return 1
+	case NotReady:
+		return 0
+	default:
+		return -1
+	}
+}
+
+// Severity grades how much a readiness status should concern a governance owner.
+// It follows the destination status, so a transition into NotReady is always
+// critical whatever it came from, and the readiness event can route or filter
+// on it.
+type Severity string
+
+const (
+	// SeverityInfo marks a Ready status: no required or recommended gap.
+	SeverityInfo Severity = "info"
+	// SeverityWarning marks a Gaps status: a recommended control fails.
+	SeverityWarning Severity = "warning"
+	// SeverityCritical marks a NotReady status: a required control fails.
+	SeverityCritical Severity = "critical"
+)
+
+// severityOf grades a status for the readiness event.
+func severityOf(s Status) Severity {
+	switch s {
+	case NotReady:
+		return SeverityCritical
+	case Gaps:
+		return SeverityWarning
+	default:
+		return SeverityInfo
+	}
+}
 
 // CheckOutcome is the result of one Check. Detail says why it failed and is
 // empty when it passes.
