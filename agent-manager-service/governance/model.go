@@ -16,26 +16,60 @@
 
 package governance
 
+import "time"
+
 // Requirement states how much a control weighs on the rolled-up status.
 type Requirement string
 
 const (
-	// Required controls must pass, or the agent is NotReady.
+	// Required controls must pass, or the agent is not Ready.
 	Required Requirement = "required"
-	// Recommended controls lower the agent to Gaps when they fail.
+	// Recommended controls lower the agent to Gaps when they do not pass.
 	Recommended Requirement = "recommended"
 )
 
-// Status is an agent's readiness for one framework. A required control that
-// fails always outranks a recommended one, so a failing required control is
-// NotReady even when recommended controls still pass.
+// Result is the tri-state outcome of a control's check. A control is Pass only
+// when a product signal shows it holds and Fail only when a signal shows it does
+// not. When the evidence is missing, stale, or self-attested only, the result is
+// Unmeasured, never Pass, so readiness is not manufactured from an absent signal.
+type Result string
+
+const (
+	// Pass means a product signal shows the control holds.
+	Pass Result = "pass"
+	// Fail means a product signal shows the control does not hold.
+	Fail Result = "fail"
+	// Unmeasured means the evidence is missing, stale, or self-attested only.
+	Unmeasured Result = "unmeasured"
+)
+
+// EvidenceSource says how an observation was obtained, so a self-attested claim
+// is not read as a verified one. Self-attested or absent evidence is the reason a
+// control is Unmeasured rather than Pass.
+type EvidenceSource string
+
+const (
+	// NoEvidence means nothing was observed for the signal.
+	NoEvidence EvidenceSource = ""
+	// SelfAttested means an operator asserted the signal, unverified.
+	SelfAttested EvidenceSource = "self_attested"
+	// Verified means the signal was observed from the product.
+	Verified EvidenceSource = "verified"
+)
+
+// Status is an agent's readiness for one framework. It never claims readiness on
+// an absent signal: a required control that is Unmeasured keeps the agent out of
+// Ready just as a failing one does, but lands in Incomplete rather than NotReady
+// so operators can tell "could not check" from "is broken".
 type Status string
 
 const (
 	// Ready means every control passed.
 	Ready Status = "ready"
-	// Gaps means every required control passed but a recommended one failed.
+	// Gaps means every required control passed but a recommended one did not.
 	Gaps Status = "gaps"
+	// Incomplete means a required control is unmeasured and none failed.
+	Incomplete Status = "incomplete"
 	// NotReady means at least one required control failed.
 	NotReady Status = "not_ready"
 )
@@ -47,6 +81,8 @@ func (s Status) Label() string {
 		return "Ready"
 	case Gaps:
 		return "Gaps"
+	case Incomplete:
+		return "Incomplete"
 	case NotReady:
 		return "Not ready"
 	default:
@@ -59,8 +95,10 @@ func (s Status) Label() string {
 func (s Status) rank() int {
 	switch s {
 	case Ready:
-		return 2
+		return 3
 	case Gaps:
+		return 2
+	case Incomplete:
 		return 1
 	case NotReady:
 		return 0
@@ -76,11 +114,12 @@ func (s Status) rank() int {
 type Severity string
 
 const (
-	// SeverityInfo marks a Ready status: no required or recommended gap.
+	// SeverityInfo marks a Ready status: no required or recommended shortfall.
 	SeverityInfo Severity = "info"
-	// SeverityWarning marks a Gaps status: a recommended control fails.
+	// SeverityWarning marks a Gaps or Incomplete status: a recommended control
+	// does not pass, or a required control is unmeasured.
 	SeverityWarning Severity = "warning"
-	// SeverityCritical marks a NotReady status: a required control fails.
+	// SeverityCritical marks a NotReady status: a required control failed.
 	SeverityCritical Severity = "critical"
 )
 
@@ -89,21 +128,21 @@ func severityOf(s Status) Severity {
 	switch s {
 	case NotReady:
 		return SeverityCritical
-	case Gaps:
+	case Gaps, Incomplete:
 		return SeverityWarning
 	default:
 		return SeverityInfo
 	}
 }
 
-// CheckOutcome is the result of one Check. Detail says why it failed and is
-// empty when it passes.
+// CheckOutcome is the result of one Check: a tri-state Result and a human detail.
+// Detail says what was observed, including why a control is Unmeasured.
 type CheckOutcome struct {
-	Pass   bool
+	Result Result
 	Detail string
 }
 
-// Check reads the facts for an agent and reports whether a control is satisfied.
+// Check reads the facts for an agent and reports a control's outcome.
 type Check func(AgentFacts) CheckOutcome
 
 // Control is one requirement of a framework, satisfied by a single Check.
@@ -114,7 +153,8 @@ type Control struct {
 	Check       Check
 }
 
-// Framework is a named, versioned set of controls.
+// Framework is a named, versioned set of controls. The version binds a readiness
+// report to the exact control set it was scored against.
 type Framework struct {
 	ID       string
 	Name     string
@@ -123,7 +163,7 @@ type Framework struct {
 }
 
 // MonitorFact is one evaluation monitor and its latest outcome. It mirrors
-// models.Monitor paired with its most recent models.Score.
+// models.Monitor paired with its most recent run.
 type MonitorFact struct {
 	Name            string
 	HasRecentResult bool
@@ -138,20 +178,27 @@ type AgentFacts struct {
 	AgentName   string
 	ProjectName string
 
-	// AuditLoggingEnabled reflects whether the agent's operations are recorded
+	// AsOf is when this snapshot of the facts was gathered. It binds a readiness
+	// report to the evidence it was computed from.
+	AsOf time.Time
+
+	// AuditLoggingEnabled is observed from the audit subsystem
 	// (agent-manager-service/audit).
 	AuditLoggingEnabled bool
 
-	// DisclosesAI is true when the agent tells users it is an AI, for example
-	// through a disclosure guardrail or a system-prompt check.
-	DisclosesAI bool
+	// AIDisclosure is how the agent's AI disclosure is evidenced: Verified from a
+	// product signal such as a disclosure guardrail, SelfAttested from an operator
+	// claim, or NoEvidence. Self-attested or absent evidence leaves the control
+	// Unmeasured rather than Pass.
+	AIDisclosure EvidenceSource
 
 	// Guardrails lists the gateway guardrail or policy ids on the agent's route
-	// (modules/aigateway).
+	// (modules/aigateway). Their presence is observed, so absence is a definite
+	// fail.
 	Guardrails []string
 
 	// Monitors are the agent's evaluation monitors and their latest results
-	// (models.Monitor, models.Score).
+	// (models.Monitor, models.MonitorRun).
 	Monitors []MonitorFact
 }
 
@@ -160,28 +207,35 @@ type ControlReport struct {
 	ControlID   string
 	Description string
 	Requirement Requirement
-	Pass        bool
+	Result      Result
 	Detail      string
 }
 
-// ReadinessReport is an agent's result for one framework.
+// ReadinessReport is an agent's result for one framework. It carries the counts
+// that separate evidenced passes from failures and unmeasured controls, and binds
+// the score to the framework version and the evidence snapshot it came from.
 type ReadinessReport struct {
-	FrameworkID   string
-	FrameworkName string
-	AgentName     string
-	ProjectName   string
-	Status        Status
-	Passed        int
-	Total         int
-	Controls      []ControlReport
+	FrameworkID      string
+	FrameworkName    string
+	FrameworkVersion string
+	AgentName        string
+	ProjectName      string
+	EvidenceAsOf     time.Time
+	Status           Status
+	Passed           int
+	Failed           int
+	Undecided        int
+	Total            int
+	Controls         []ControlReport
 }
 
-// Missing returns the failing controls, required ones first, each keeping the
-// order they hold in the framework.
+// Missing returns the controls that did not pass, whether they failed or are
+// unmeasured, required ones first, each keeping the order it holds in the
+// framework.
 func (r ReadinessReport) Missing() []ControlReport {
 	var required, recommended []ControlReport
 	for _, c := range r.Controls {
-		if c.Pass {
+		if c.Result == Pass {
 			continue
 		}
 		if c.Requirement == Required {

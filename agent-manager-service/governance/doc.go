@@ -20,6 +20,13 @@
 // that reads one signal the product already collects. Evaluate runs the checks
 // for an agent and rolls the results into a readiness Status.
 //
+// A check is tri-state: it reports Pass or Fail only on a signal it can observe,
+// and Unmeasured when the evidence is missing, stale, or self-attested. An
+// unmeasured control never counts as a pass, so an absent signal cannot be read
+// as readiness. A report records the framework version and the evidence snapshot
+// time it was scored against, so a score is reproducible and a change that comes
+// from a framework revision is told apart from a change in the agent.
+//
 // This is a first-cut draft. The engine is pure and reads AgentFacts, a plain struct whose
 // fields mirror real signals (the audit log, gateway guardrails, evaluation
 // monitors). Wiring those fields from the live repositories is a later step, so

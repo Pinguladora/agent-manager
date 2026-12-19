@@ -16,15 +16,20 @@
 
 package governance
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-// passingFacts satisfies every control of the starter framework.
+// passingFacts satisfies every control of the starter framework, each on verified
+// or observed evidence.
 func passingFacts() AgentFacts {
 	return AgentFacts{
 		AgentName:           "support-agent",
 		ProjectName:         "billing",
+		AsOf:                time.Unix(0, 0),
 		AuditLoggingEnabled: true,
-		DisclosesAI:         true,
+		AIDisclosure:        Verified,
 		Guardrails:          []string{"prompt-guard"},
 		Monitors:            []MonitorFact{{Name: "quality", HasRecentResult: true, Passing: true}},
 	}
@@ -36,8 +41,9 @@ func TestEvaluate_ReadyWhenAllPass(t *testing.T) {
 	if report.Status != Ready {
 		t.Fatalf("status = %q, want %q", report.Status, Ready)
 	}
-	if report.Passed != report.Total {
-		t.Fatalf("passed = %d, want %d", report.Passed, report.Total)
+	if report.Passed != report.Total || report.Failed != 0 || report.Undecided != 0 {
+		t.Fatalf("counts = passed %d, failed %d, undecided %d of %d; want all passed",
+			report.Passed, report.Failed, report.Undecided, report.Total)
 	}
 	if len(report.Missing()) != 0 {
 		t.Fatalf("missing = %d, want 0", len(report.Missing()))
@@ -46,22 +52,35 @@ func TestEvaluate_ReadyWhenAllPass(t *testing.T) {
 
 func TestEvaluate_NotReadyWhenRequiredFails(t *testing.T) {
 	facts := passingFacts()
-	facts.DisclosesAI = false // transparency.ai-disclosure is required
+	facts.AuditLoggingEnabled = false // record-keeping.audit-enabled is required and observed
 
 	report := Evaluate(EUAIActStarter(), facts)
 
 	if report.Status != NotReady {
 		t.Fatalf("status = %q, want %q", report.Status, NotReady)
 	}
-	if report.Passed != report.Total-1 {
-		t.Fatalf("passed = %d, want %d", report.Passed, report.Total-1)
+	if report.Failed != 1 {
+		t.Fatalf("failed = %d, want 1", report.Failed)
+	}
+}
+
+func TestEvaluate_IncompleteWhenRequiredUnmeasured(t *testing.T) {
+	facts := passingFacts()
+	facts.AIDisclosure = SelfAttested // required, but self-attested leaves it unmeasured
+
+	report := Evaluate(EUAIActStarter(), facts)
+
+	if report.Status != Incomplete {
+		t.Fatalf("status = %q, want %q (a self-attested required control is unmeasured, not a pass)", report.Status, Incomplete)
+	}
+	if report.Undecided != 1 || report.Failed != 0 {
+		t.Fatalf("counts = failed %d, undecided %d; want 0 failed, 1 undecided", report.Failed, report.Undecided)
 	}
 }
 
 func TestEvaluate_GapsWhenOnlyRecommendedFails(t *testing.T) {
 	facts := passingFacts()
-	facts.Guardrails = nil // risk.runtime-guardrail is recommended
-	facts.Monitors = nil   // oversight.active-monitor is recommended
+	facts.Guardrails = nil // risk.runtime-guardrail is recommended and observed as absent
 
 	report := Evaluate(EUAIActStarter(), facts)
 
@@ -72,8 +91,8 @@ func TestEvaluate_GapsWhenOnlyRecommendedFails(t *testing.T) {
 
 func TestMissing_ReturnsRequiredFirst(t *testing.T) {
 	facts := passingFacts()
-	facts.DisclosesAI = false // required fails
-	facts.Guardrails = nil    // recommended fails
+	facts.AIDisclosure = NoEvidence // required, unmeasured
+	facts.Guardrails = nil          // recommended, fails
 
 	missing := Evaluate(EUAIActStarter(), facts).Missing()
 
@@ -108,6 +127,9 @@ func TestChanged_DetectsRegressionWithFlippedControl(t *testing.T) {
 	if !transition.Regressed {
 		t.Fatal("transition.Regressed = false, want true for a drop to not_ready")
 	}
+	if transition.FrameworkChanged {
+		t.Fatal("transition.FrameworkChanged = true, want false when the framework version held")
+	}
 	if transition.Severity != SeverityCritical {
 		t.Fatalf("transition.Severity = %q, want %q", transition.Severity, SeverityCritical)
 	}
@@ -115,7 +137,7 @@ func TestChanged_DetectsRegressionWithFlippedControl(t *testing.T) {
 
 func TestChanged_ImprovementIsNotRegression(t *testing.T) {
 	broken := passingFacts()
-	broken.DisclosesAI = false // required fails, so the agent starts NotReady
+	broken.AuditLoggingEnabled = false // required fails, so the agent starts NotReady
 	before := Evaluate(EUAIActStarter(), broken)
 
 	after := Evaluate(EUAIActStarter(), passingFacts())
@@ -154,6 +176,25 @@ func TestChanged_SeverityWarningOnDropToGaps(t *testing.T) {
 	}
 	if transition.Severity != SeverityWarning {
 		t.Fatalf("transition.Severity = %q, want %q", transition.Severity, SeverityWarning)
+	}
+}
+
+func TestChanged_FlagsFrameworkRevision(t *testing.T) {
+	// Same agent, no change on its side: the status moves only because the
+	// framework was revised. The transition must say so, so a quiet improvement is
+	// not read as real progress.
+	previous := ReadinessReport{FrameworkVersion: "0.1", Status: NotReady}
+	current := ReadinessReport{FrameworkVersion: "0.2", Status: Ready}
+
+	transition, ok := Changed(previous, current)
+	if !ok {
+		t.Fatal("Changed returned false, want a transition")
+	}
+	if !transition.FrameworkChanged {
+		t.Fatal("transition.FrameworkChanged = false, want true across a version bump")
+	}
+	if transition.Regressed {
+		t.Fatal("transition.Regressed = true, want false for a move to a more ready status")
 	}
 }
 

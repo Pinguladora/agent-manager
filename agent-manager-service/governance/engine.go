@@ -17,23 +17,30 @@
 package governance
 
 // Evaluate runs every control of a framework against an agent's facts and rolls
-// the results into a readiness report.
+// the results into a readiness report. It records the framework version and the
+// evidence snapshot time, so a score is reproducible and tied to what produced it.
 //
-// The status is: Ready when all controls pass, NotReady when any required
-// control fails, and Gaps when only recommended controls fail. A required
-// failure always outranks a recommended one.
+// The status is Ready when all controls pass, NotReady when a required control
+// fails, Incomplete when a required control is unmeasured and none fail, and Gaps
+// when only recommended controls fall short. A required failure outranks a
+// required unmeasured, which outranks a recommended shortfall. An unmeasured
+// control never counts as a pass, so readiness is not manufactured from an absent
+// signal.
 func Evaluate(fw Framework, facts AgentFacts) ReadinessReport {
 	report := ReadinessReport{
-		FrameworkID:   fw.ID,
-		FrameworkName: fw.Name,
-		AgentName:     facts.AgentName,
-		ProjectName:   facts.ProjectName,
-		Total:         len(fw.Controls),
-		Controls:      make([]ControlReport, 0, len(fw.Controls)),
+		FrameworkID:      fw.ID,
+		FrameworkName:    fw.Name,
+		FrameworkVersion: fw.Version,
+		AgentName:        facts.AgentName,
+		ProjectName:      facts.ProjectName,
+		EvidenceAsOf:     facts.AsOf,
+		Total:            len(fw.Controls),
+		Controls:         make([]ControlReport, 0, len(fw.Controls)),
 	}
 
 	requiredFailed := false
-	recommendedFailed := false
+	requiredUnmeasured := false
+	recommendedShort := false
 
 	for _, c := range fw.Controls {
 		outcome := c.Check(facts)
@@ -41,43 +48,66 @@ func Evaluate(fw Framework, facts AgentFacts) ReadinessReport {
 			ControlID:   c.ID,
 			Description: c.Description,
 			Requirement: c.Requirement,
-			Pass:        outcome.Pass,
+			Result:      outcome.Result,
 			Detail:      outcome.Detail,
 		})
-		if outcome.Pass {
+
+		switch outcome.Result {
+		case Pass:
 			report.Passed++
-			continue
-		}
-		if c.Requirement == Required {
-			requiredFailed = true
-		} else {
-			recommendedFailed = true
+		case Fail:
+			report.Failed++
+			if c.Requirement == Required {
+				requiredFailed = true
+			} else {
+				recommendedShort = true
+			}
+		case Unmeasured:
+			report.Undecided++
+			if c.Requirement == Required {
+				requiredUnmeasured = true
+			} else {
+				recommendedShort = true
+			}
 		}
 	}
 
+	report.Status = rollUp(requiredFailed, requiredUnmeasured, recommendedShort)
+	return report
+}
+
+// rollUp turns the per-requirement tallies into a status. A required failure
+// outranks a required unmeasured, which outranks a recommended shortfall.
+func rollUp(requiredFailed, requiredUnmeasured, recommendedShort bool) Status {
 	switch {
 	case requiredFailed:
-		report.Status = NotReady
-	case recommendedFailed:
-		report.Status = Gaps
+		return NotReady
+	case requiredUnmeasured:
+		return Incomplete
+	case recommendedShort:
+		return Gaps
 	default:
-		report.Status = Ready
+		return Ready
 	}
-	return report
 }
 
 // Transition describes a change in readiness between two runs for the same agent
 // and framework. It is the payload a governance.readiness.changed event carries,
-// so it covers an improvement and a regression alike: Regressed marks the drop
-// from a more ready status (the compliant to non-compliant case), and Severity
-// grades where it landed. Flipped names the controls behind the move, which a
-// caller can turn into the event's cause.
+// so it covers an improvement and a regression alike: Regressed marks a drop to a
+// less ready status, Severity grades where it landed, and Flipped names the
+// controls behind the move, which a caller can turn into the event's cause.
+//
+// FrameworkChanged is set when the two runs scored against different framework
+// versions. A status that moves because the framework was revised is a goalpost
+// change, not an agent change, so a consumer can keep a silent "improvement" from
+// reading as real progress.
 type Transition struct {
-	From      Status
-	To        Status
-	Regressed bool     // true when readiness dropped to a less ready status
-	Severity  Severity // grades the destination status for routing the event
-	Flipped   []string // control ids whose pass or fail changed
+	From             Status
+	To               Status
+	Regressed        bool
+	FrameworkChanged bool
+	Severity         Severity
+	Flipped          []string // control ids whose result changed
 }
 
 // Changed reports whether the status moved between two reports. The reports are
@@ -87,23 +117,24 @@ func Changed(previous, current ReadinessReport) (Transition, bool) {
 		return Transition{}, false
 	}
 	return Transition{
-		From:      previous.Status,
-		To:        current.Status,
-		Regressed: current.Status.rank() < previous.Status.rank(),
-		Severity:  severityOf(current.Status),
-		Flipped:   flippedControls(previous, current),
+		From:             previous.Status,
+		To:               current.Status,
+		Regressed:        current.Status.rank() < previous.Status.rank(),
+		FrameworkChanged: previous.FrameworkVersion != current.FrameworkVersion,
+		Severity:         severityOf(current.Status),
+		Flipped:          flippedControls(previous, current),
 	}, true
 }
 
-// flippedControls lists the controls whose pass state differs between two runs.
+// flippedControls lists the controls whose result differs between two runs.
 func flippedControls(previous, current ReadinessReport) []string {
-	was := make(map[string]bool, len(previous.Controls))
+	was := make(map[string]Result, len(previous.Controls))
 	for _, c := range previous.Controls {
-		was[c.ControlID] = c.Pass
+		was[c.ControlID] = c.Result
 	}
 	var flipped []string
 	for _, c := range current.Controls {
-		if prev, seen := was[c.ControlID]; seen && prev != c.Pass {
+		if prev, seen := was[c.ControlID]; seen && prev != c.Result {
 			flipped = append(flipped, c.ControlID)
 		}
 	}

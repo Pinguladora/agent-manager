@@ -112,7 +112,7 @@ func TestMonitorFacts_FeedsActiveMonitorCheck(t *testing.T) {
 		AgentName:           "agent",
 		ProjectName:         "proj",
 		AuditLoggingEnabled: true,
-		DisclosesAI:         true,
+		AIDisclosure:        governance.Verified,
 		Guardrails:          []string{"prompt-guard"},
 		Monitors:            facts,
 	})
