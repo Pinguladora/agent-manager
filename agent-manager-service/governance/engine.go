@@ -106,25 +106,31 @@ func rollUp(requiredFailed, requiredUnmeasured, recommendedShort bool) Status {
 type Transition struct {
 	From             Status
 	To               Status
+	StatusChanged    bool
 	Regressed        bool
 	FrameworkChanged bool
 	Severity         Severity
 	Flipped          []string // control ids whose result changed
 }
 
-// Changed reports whether the status moved between two reports. The reports are
-// expected to be for the same agent and framework.
+// Changed reports whether readiness moved between two reports, for the same agent
+// and framework. It returns a transition when the rolled-up status flips or when a
+// control changes result underneath an unchanged status. StatusChanged tells the
+// two apart, so a consumer can subscribe to status flips alone or to every change.
 func Changed(previous, current ReadinessReport) (Transition, bool) {
-	if previous.Status == current.Status {
+	flipped := flippedControls(previous, current)
+	statusChanged := previous.Status != current.Status
+	if !statusChanged && len(flipped) == 0 {
 		return Transition{}, false
 	}
 	return Transition{
 		From:             previous.Status,
 		To:               current.Status,
+		StatusChanged:    statusChanged,
 		Regressed:        current.Status.rank() < previous.Status.rank(),
 		FrameworkChanged: previous.FrameworkVersion != current.FrameworkVersion,
 		Severity:         severityOf(current.Status),
-		Flipped:          flippedControls(previous, current),
+		Flipped:          flipped,
 	}, true
 }
 

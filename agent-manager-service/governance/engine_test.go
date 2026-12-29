@@ -235,6 +235,30 @@ func TestChanged_FlagsFrameworkRevision(t *testing.T) {
 	}
 }
 
+func TestChanged_FiresOnControlFlipWithinSameStatus(t *testing.T) {
+	before := passingFacts()
+	before.AuditLoggingEnabled = false // required fails, status is not_ready
+	prev := Evaluate(EUAIActStarter(), before)
+
+	after := before
+	after.Guardrails = nil // a recommended control also fails now, status holds at not_ready
+	cur := Evaluate(EUAIActStarter(), after)
+
+	transition, ok := Changed(prev, cur)
+	if !ok {
+		t.Fatal("Changed returned false, want a transition for a control flip within the same status")
+	}
+	if transition.StatusChanged {
+		t.Fatal("transition.StatusChanged = true, want false when the status held")
+	}
+	if transition.From != NotReady || transition.To != NotReady {
+		t.Fatalf("transition = %q -> %q, want not_ready -> not_ready", transition.From, transition.To)
+	}
+	if len(transition.Flipped) != 1 || transition.Flipped[0] != "risk.runtime-guardrail" {
+		t.Fatalf("flipped = %v, want [risk.runtime-guardrail]", transition.Flipped)
+	}
+}
+
 func TestChanged_NoTransitionWhenStatusHolds(t *testing.T) {
 	report := Evaluate(EUAIActStarter(), passingFacts())
 
