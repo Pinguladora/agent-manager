@@ -89,6 +89,43 @@ func TestEvaluate_GapsWhenOnlyRecommendedFails(t *testing.T) {
 	}
 }
 
+func TestEvaluate_ConfigDriftLeavesMonitorUnmeasured(t *testing.T) {
+	facts := passingFacts()
+	facts.ConfigDigest = "cfg-2" // the deployment moved to a new config
+	facts.Monitors = []MonitorFact{
+		// a recent passing run, but it executed under the previous config
+		{Name: "quality", HasRecentResult: true, Passing: true, ConfigDigest: "cfg-1"},
+	}
+
+	report := Evaluate(EUAIActStarter(), facts)
+
+	// oversight.active-monitor is recommended, so a drifted monitor drops the agent
+	// to Gaps rather than crediting the stale run.
+	if report.Status != Gaps {
+		t.Fatalf("status = %q, want %q", report.Status, Gaps)
+	}
+	if report.Undecided != 1 {
+		t.Fatalf("undecided = %d, want 1 (the monitor control is unmeasured under config drift)", report.Undecided)
+	}
+}
+
+func TestEvaluate_RecordsDeploymentIdentity(t *testing.T) {
+	facts := passingFacts()
+	facts.EnvironmentName = "production"
+	facts.ConfigDigest = "cfg-9"
+	// the run certifies the current config, so the agent stays Ready
+	facts.Monitors = []MonitorFact{{Name: "quality", HasRecentResult: true, Passing: true, ConfigDigest: "cfg-9"}}
+
+	report := Evaluate(EUAIActStarter(), facts)
+
+	if report.EnvironmentName != "production" || report.ConfigDigest != "cfg-9" {
+		t.Fatalf("report deployment = %q / %q, want production / cfg-9", report.EnvironmentName, report.ConfigDigest)
+	}
+	if report.Status != Ready {
+		t.Fatalf("status = %q, want ready when the monitor certifies the current config", report.Status)
+	}
+}
+
 func TestMissing_ReturnsRequiredFirst(t *testing.T) {
 	facts := passingFacts()
 	facts.AIDisclosure = NoEvidence // required, unmeasured

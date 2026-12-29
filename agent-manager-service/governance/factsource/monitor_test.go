@@ -36,9 +36,13 @@ type fakeMonitors struct {
 	runs     map[uuid.UUID]models.MonitorRun
 	listErr  error
 	runsErr  error
+	gotEnv   *string // records the environment the adapter queried, when set
 }
 
-func (f fakeMonitors) ListMonitorsByAgent(_, _, _ string) ([]models.Monitor, error) {
+func (f fakeMonitors) ListMonitorsByAgentEnvironment(_, _, _, environmentName string) ([]models.Monitor, error) {
+	if f.gotEnv != nil {
+		*f.gotEnv = environmentName
+	}
 	return f.monitors, f.listErr
 }
 
@@ -67,7 +71,7 @@ func TestMonitorFacts_MapsLatestRun(t *testing.T) {
 		},
 	}
 
-	facts, err := MonitorFacts(src, "ou", "proj", "agent", now, DefaultLookback)
+	facts, err := MonitorFacts(src, "ou", "proj", "agent", "production", now, DefaultLookback)
 	if err != nil {
 		t.Fatalf("MonitorFacts returned error: %v", err)
 	}
@@ -91,6 +95,21 @@ func TestMonitorFacts_MapsLatestRun(t *testing.T) {
 	}
 }
 
+func TestMonitorFacts_ScopesToEnvironment(t *testing.T) {
+	var queried string
+	src := fakeMonitors{gotEnv: &queried}
+
+	if _, err := MonitorFacts(src, "ou", "proj", "agent", "staging", time.Now(), DefaultLookback); err != nil {
+		t.Fatalf("MonitorFacts returned error: %v", err)
+	}
+
+	// The adapter must query one environment, so a monitor in another environment
+	// cannot be credited to this deployment.
+	if queried != "staging" {
+		t.Fatalf("queried environment = %q, want staging", queried)
+	}
+}
+
 func TestMonitorFacts_FeedsActiveMonitorCheck(t *testing.T) {
 	now := time.Now()
 	id := uuid.New()
@@ -103,7 +122,7 @@ func TestMonitorFacts_FeedsActiveMonitorCheck(t *testing.T) {
 		},
 	}
 
-	facts, err := MonitorFacts(src, "ou", "proj", "agent", now, DefaultLookback)
+	facts, err := MonitorFacts(src, "ou", "proj", "agent", "production", now, DefaultLookback)
 	if err != nil {
 		t.Fatalf("MonitorFacts returned error: %v", err)
 	}
@@ -111,6 +130,7 @@ func TestMonitorFacts_FeedsActiveMonitorCheck(t *testing.T) {
 	report := governance.Evaluate(governance.EUAIActStarter(), governance.AgentFacts{
 		AgentName:           "agent",
 		ProjectName:         "proj",
+		EnvironmentName:     "production",
 		AuditLoggingEnabled: true,
 		AIDisclosure:        governance.Verified,
 		Guardrails:          []string{"prompt-guard"},
@@ -123,7 +143,7 @@ func TestMonitorFacts_FeedsActiveMonitorCheck(t *testing.T) {
 }
 
 func TestMonitorFacts_NoMonitors(t *testing.T) {
-	facts, err := MonitorFacts(fakeMonitors{}, "ou", "proj", "agent", time.Now(), DefaultLookback)
+	facts, err := MonitorFacts(fakeMonitors{}, "ou", "proj", "agent", "production", time.Now(), DefaultLookback)
 	if err != nil {
 		t.Fatalf("MonitorFacts returned error: %v", err)
 	}
@@ -133,7 +153,7 @@ func TestMonitorFacts_NoMonitors(t *testing.T) {
 }
 
 func TestMonitorFacts_ListError(t *testing.T) {
-	_, err := MonitorFacts(fakeMonitors{listErr: errors.New("db unavailable")}, "ou", "proj", "agent", time.Now(), DefaultLookback)
+	_, err := MonitorFacts(fakeMonitors{listErr: errors.New("db unavailable")}, "ou", "proj", "agent", "production", time.Now(), DefaultLookback)
 	if err == nil {
 		t.Fatal("MonitorFacts returned nil error, want the repository error surfaced")
 	}

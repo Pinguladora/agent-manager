@@ -168,6 +168,12 @@ type MonitorFact struct {
 	Name            string
 	HasRecentResult bool
 	Passing         bool
+
+	// ConfigDigest is the deployment config the run executed under. When the
+	// deployment declares a digest and this differs, the run predates the current
+	// config and does not certify it, so the result is unmeasured rather than
+	// carried over. Empty means the run recorded no digest.
+	ConfigDigest string
 }
 
 // AgentFacts is the evidence the checks read. Each field mirrors a signal the
@@ -178,9 +184,21 @@ type AgentFacts struct {
 	AgentName   string
 	ProjectName string
 
+	// EnvironmentName is the deployment being scored. Evidence is gathered for this
+	// environment, so a signal from another environment (staging vs production) is
+	// never credited here (models.Monitor.EnvironmentName, the agent's gateway
+	// route).
+	EnvironmentName string
+
 	// AsOf is when this snapshot of the facts was gathered. It binds a readiness
 	// report to the evidence it was computed from.
 	AsOf time.Time
+
+	// ConfigDigest identifies the deployment's current configuration (gateway
+	// endpoint, secret references, policy set). Evidence computed under a different
+	// digest does not certify this deployment. Empty turns config scoping off, for
+	// a caller that does not supply a digest.
+	ConfigDigest string
 
 	// AuditLoggingEnabled is observed from the audit subsystem
 	// (agent-manager-service/audit).
@@ -220,7 +238,9 @@ type ReadinessReport struct {
 	FrameworkVersion string
 	AgentName        string
 	ProjectName      string
+	EnvironmentName  string
 	EvidenceAsOf     time.Time
+	ConfigDigest     string
 	Status           Status
 	Passed           int
 	Failed           int

@@ -27,6 +27,12 @@
 // time it was scored against, so a score is reproducible and a change that comes
 // from a framework revision is told apart from a change in the agent.
 //
+// Evidence is scoped to a deployment, not just an agent. Facts are gathered for
+// one environment, so a policy enabled only in staging is never credited to
+// production, and each run's evidence binds to the deployment config it was taken
+// under. A changed endpoint or secret reference leaves the dependent control
+// unmeasured until it is re-evaluated, rather than carrying the old credit over.
+//
 // This is a first-cut draft. The engine is pure and reads AgentFacts, a plain struct whose
 // fields mirror real signals (the audit log, gateway guardrails, evaluation
 // monitors). Wiring those fields from the live repositories is a later step, so

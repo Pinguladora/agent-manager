@@ -33,7 +33,9 @@ func Evaluate(fw Framework, facts AgentFacts) ReadinessReport {
 		FrameworkVersion: fw.Version,
 		AgentName:        facts.AgentName,
 		ProjectName:      facts.ProjectName,
+		EnvironmentName:  facts.EnvironmentName,
 		EvidenceAsOf:     facts.AsOf,
+		ConfigDigest:     facts.ConfigDigest,
 		Total:            len(fw.Controls),
 		Controls:         make([]ControlReport, 0, len(fw.Controls)),
 	}

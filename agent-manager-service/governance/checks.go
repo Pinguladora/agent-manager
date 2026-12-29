@@ -52,24 +52,47 @@ func checkGuardrailPresent(f AgentFacts) CheckOutcome {
 	return CheckOutcome{Result: Fail, Detail: "no gateway guardrail is attached to the agent"}
 }
 
-// checkActiveMonitor passes on a recent passing run, fails when recent runs exist
-// but none pass, and is unmeasured when there is no monitor or no recent result.
+// checkActiveMonitor passes on a recent passing run under the current deployment
+// config. It fails when recent runs under that config exist but none pass, and is
+// unmeasured when there is no monitor, no recent result, or the only recent runs
+// predate the current config (config drift), so stale-config evidence is not
+// carried over.
 func checkActiveMonitor(f AgentFacts) CheckOutcome {
 	if len(f.Monitors) == 0 {
 		return CheckOutcome{Result: Unmeasured, Detail: "no evaluation monitor is configured"}
 	}
-	sawRecent := false
+	sawRecent := false  // any recent result at all
+	sawCurrent := false // a recent result under the current config
 	for _, m := range f.Monitors {
 		if !m.HasRecentResult {
 			continue
 		}
 		sawRecent = true
+		if !certifiesConfig(m.ConfigDigest, f.ConfigDigest) {
+			continue // evidence from another config does not certify this one
+		}
+		sawCurrent = true
 		if m.Passing {
 			return CheckOutcome{Result: Pass, Detail: ""}
 		}
 	}
-	if !sawRecent {
+	switch {
+	case sawCurrent:
+		return CheckOutcome{Result: Fail, Detail: "evaluation monitors ran recently but none passed for the current deployment"}
+	case sawRecent:
+		return CheckOutcome{Result: Unmeasured, Detail: "latest monitor result predates the current deployment config"}
+	default:
 		return CheckOutcome{Result: Unmeasured, Detail: "no evaluation monitor has a recent result"}
 	}
-	return CheckOutcome{Result: Fail, Detail: "evaluation monitors ran recently but none passed"}
+}
+
+// certifiesConfig reports whether evidence observed under evidenceDigest certifies
+// a deployment at deploymentDigest. When the deployment declares no digest, config
+// scoping is off and any evidence certifies it. Otherwise the digests must match,
+// so a changed endpoint or secret reference withdraws credit until re-evaluated.
+func certifiesConfig(evidenceDigest, deploymentDigest string) bool {
+	if deploymentDigest == "" {
+		return true
+	}
+	return evidenceDigest == deploymentDigest
 }

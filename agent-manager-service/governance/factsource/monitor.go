@@ -34,17 +34,24 @@ const DefaultLookback = 24 * time.Hour
 // directly. It is declared here rather than imported so the adapter and its unit
 // tests stay free of the config package, whose init exits when DB env is unset.
 type monitorReader interface {
-	ListMonitorsByAgent(ouID, projectName, agentName string) ([]models.Monitor, error)
+	ListMonitorsByAgentEnvironment(ouID, projectName, agentName, environmentName string) ([]models.Monitor, error)
 	GetLatestMonitorRuns(monitorIDs []uuid.UUID) (map[uuid.UUID]models.MonitorRun, error)
 }
 
 // MonitorFacts gathers an agent's evaluation monitors and their latest runs into
-// governance.MonitorFact values for AgentFacts.Monitors. A monitor has a recent
-// result when its latest run reached a terminal state within lookback of now, and
-// it passes when that run succeeded. A richer notion of passing (scores within
-// their thresholds, read from monitor alerts) is a later refinement.
-func MonitorFacts(r monitorReader, ouID, projectName, agentName string, now time.Time, lookback time.Duration) ([]governance.MonitorFact, error) {
-	monitors, err := r.ListMonitorsByAgent(ouID, projectName, agentName)
+// governance.MonitorFact values for AgentFacts.Monitors. It lists monitors for one
+// environment, so evidence from another deployment is never credited here. A
+// monitor has a recent result when its latest run reached a terminal state within
+// lookback of now, and it passes when that run succeeded. A richer notion of
+// passing (scores within their thresholds, read from monitor alerts) is a later
+// refinement.
+//
+// ConfigDigest is left empty: the monitor-run schema does not yet record the
+// deployment config a run executed under, so config-drift scoping cannot be
+// sourced from it today. A run that captured its digest would set it here, and the
+// engine's drift handling already covers it.
+func MonitorFacts(r monitorReader, ouID, projectName, agentName, environmentName string, now time.Time, lookback time.Duration) ([]governance.MonitorFact, error) {
+	monitors, err := r.ListMonitorsByAgentEnvironment(ouID, projectName, agentName, environmentName)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +75,7 @@ func MonitorFacts(r monitorReader, ouID, projectName, agentName string, now time
 			Name:            m.Name,
 			HasRecentResult: ok && isTerminal(run.Status) && recent(run, now, lookback),
 			Passing:         ok && run.Status == models.RunStatusSuccess,
+			ConfigDigest:    "",
 		})
 	}
 	return facts, nil
